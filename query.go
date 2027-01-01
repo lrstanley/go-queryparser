@@ -62,11 +62,11 @@ func (q *Query) Get(key string) (results []string, ok bool) {
 
 // GetOne returns the last known result for the filter, if it exists. Useful
 // if you only want a user to define a filter once. The resulting string
-// is empty if no filter of that key was found.
+// is empty if no filter of that key was found, or if it has no values.
 func (q *Query) GetOne(key string) string {
-	results, ok := q.Get(key)
+	results, _ := q.Get(key)
 
-	if !ok {
+	if len(results) == 0 {
 		return ""
 	}
 

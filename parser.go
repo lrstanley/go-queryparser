@@ -13,7 +13,9 @@ import (
 type Options struct {
 	// CutFn allows excluding specific characters from being allowed within
 	// the filter fields. When the function returns true on a rune, it will
-	// be excluded from the filter field.
+	// be excluded from the filter field. Excluded whitespace (e.g. newlines) is
+	// replaced with a regular space, unless that is excluded as well, so the
+	// words around it aren't joined together.
 	CutFn func(rune) bool
 	// Allowed is a slice of allowed filter names. If no allowed filter names
 	// are provided, all are considered allowed.
@@ -163,21 +165,27 @@ func (p *Parser) scanField(ident tokenRef, qp *Query) {
 	qp.Add(ident.lit, fieldText)
 }
 
-func cutsetFunc(input string, cutFn func(rune) bool) (out string) {
-	for _, c := range input {
-		if !cutFn(c) {
-			out += string(c)
+// cutsetFunc removes all runes from input which cutFn returns true for. See
+// Options.CutFn for how whitespace is handled.
+func cutsetFunc(input string, cutFn func(rune) bool) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case !cutFn(r):
+			return r
+		case isWhitespace(r) && !cutFn(' '):
+			return ' '
+		default:
+			return -1
 		}
-	}
-	return out
+	}, input)
 }
 
 // DefaultCut is the default cut function, which allowed stripping out potentially
 // unwanted characters from filter fields and raw text. Only allows
-// " _,-.:A-Za-z0-9" (or unicode equivalents).
+// " _,-.:A-Za-z0-9" (or unicode equivalents, including combining marks).
 func DefaultCut(r rune) (strip bool) {
 	return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != ' ' && r != '\t' &&
-		r != '_' && r != ',' && r != '-' && r != '.' && r != ':'
+		r != '_' && r != ',' && r != '-' && r != '.' && r != ':' && !isMark(r)
 }
 
 func stripDuplicateWS(val string) string {

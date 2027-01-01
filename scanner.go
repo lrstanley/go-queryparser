@@ -29,10 +29,11 @@ const (
 	tokenFIELD // Quoted (with spaces/words) or unquoted (single word).
 	tokenIDENT // Raw text, an IDENT can also be a WORD.
 	tokenWS    // Whitespaces.
-
-	// eof isn't a token, but rather the literal reference to the EOF token.
-	eof = 1
 )
+
+// eof isn't a token, but rather the literal reference to the EOF token. It's
+// negative so it can never collide with a rune from the input.
+const eof = -1
 
 func (i tokenRef) String() string {
 	if i.tok == tokenEOF {
@@ -138,10 +139,9 @@ func scanMain(s *scanner) stateFn {
 		return scanDoubleQuote
 	case r == '\'':
 		return scanSingleQuote
-	case isWord(r):
+	default:
 		return scanWord
 	}
-	return nil
 }
 
 // scanWhitespace scans a run of space characters. One space has already been
@@ -206,19 +206,30 @@ Loop:
 	return scanMain
 }
 
-// isWhitespace returns true if ch is a space or a tab.
+// isWhitespace returns true if ch is whitespace, including newlines and unicode
+// spaces (e.g. the ideographic space, U+3000).
 func isWhitespace(ch rune) bool {
-	return ch == ' ' || ch == '\t'
+	return unicode.IsSpace(ch)
 }
 
-// isWord returns true if ch is character allowed in raw text.
+// isWord returns true if ch can be part of a word. Quotes are included, as they
+// only start a quoted string at the beginning of a token. Stripping out unwanted
+// characters is up to Options.CutFn.
 func isWord(ch rune) bool {
-	return ch >= '!' && ch <= '~' && ch != ':'
+	return ch != eof && ch != ':' && !isWhitespace(ch)
+}
+
+// isMark returns true if ch is a combining mark that is part of written text,
+// like the accent of a decomposed "n\u0303", or vowel signs in Hindi and Thai.
+// Variation selectors and enclosing marks are excluded, as they're mostly used
+// for emoji.
+func isMark(ch rune) bool {
+	return unicode.In(ch, unicode.Mn, unicode.Mc) && !unicode.Is(unicode.Variation_Selector, ch)
 }
 
 func isIdent(input string) bool {
 	for _, r := range input {
-		if r != '_' && r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		if r != '_' && r != '-' && !unicode.IsLetter(r) && !unicode.IsDigit(r) && !isMark(r) {
 			return false
 		}
 	}
