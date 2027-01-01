@@ -97,7 +97,7 @@ var cases = []caseArgs{
 	},
 	{
 		name:  "trailing with single and inner double quote",
-		input: `foo:'bar' test`,
+		input: `foo:'ba"r' test`,
 		tokens: []tokenRef{
 			{tok: tokenIDENT, lit: "foo"},
 			{tok: tokenDELIM, lit: ":"},
@@ -325,6 +325,37 @@ func TestGetOne(t *testing.T) {
 	}
 }
 
+func TestAllowed(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  *Query
+	}{
+		{name: "case insensitive", input: "STATUS:x", want: &Query{Filters: map[string][]string{"status": {"x"}}}},
+		{name: "not allowed", input: "foo:x", want: &Query{Raw: "foo:x", Filters: map[string][]string{}}},
+		// Equal to "status" under unicode case folding, but not when lowercased,
+		// so it wouldn't be found by Query.Get("status").
+		{name: "case folding only", input: "\u017ftatus:x", want: &Query{Raw: "\u017ftatus:x", Filters: map[string][]string{}}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := New(tt.input, Options{Allowed: []string{"Status"}, CutFn: DefaultCut}).Parse()
+			if !reflect.DeepEqual(tt.want, got) {
+				t.Fatalf("expected query %#v, but got %#v", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestDefaultCutInvisible(t *testing.T) {
+	for _, r := range []rune{'\u200b', '\u200c', '\u200d', '\u200e', '\u202e', '\u2066', '\ufeff', '\x00'} {
+		if !DefaultCut(r) {
+			t.Errorf("expected %U to be stripped", r)
+		}
+	}
+}
+
 func TestAddZeroQuery(t *testing.T) {
 	var q Query
 	q.Add("Foo", "a,b")
@@ -348,30 +379,62 @@ func TestString(t *testing.T) {
 	}
 }
 
-// FuzzParser makes sure that no part of the input is silently dropped by the
-// scanner.
 func FuzzParser(f *testing.F) {
 	for _, tt := range cases {
 		f.Add(tt.input)
 	}
 	f.Add("letar efter söndriga saker")
 	f.Add("a\x01b\n\u3000\xff 😀")
+	f.Add(`a::b: "c\"d":'e' f:"g","h" : `)
 
 	f.Fuzz(func(t *testing.T, input string) {
-		s := newScanner(input)
-		defer s.drain()
-
-		var got strings.Builder
-		for tr := s.nextToken(); tr.tok != tokenEOF; tr = s.nextToken() {
-			got.WriteString(tr.lit)
-		}
-		if got.String() != input {
-			t.Fatalf("expected tokens to cover %q, but got %q", input, got.String())
+		// With no usable filter names (spaces aren't valid in names), and nothing
+		// being cut, the input must be passed through untouched.
+		if got := New(input, Options{Allowed: []string{" "}}).Parse().Raw; got != input {
+			t.Fatalf("expected raw text %q, but got %q", input, got)
 		}
 
+		// Nothing that DefaultCut strips can end up in the results.
 		q := Parse(input)
-		for key := range q.Filters {
+		if strings.IndexFunc(q.Raw, DefaultCut) != -1 {
+			t.Fatalf("raw text %q of %q contains excluded characters", q.Raw, input)
+		}
+		for key, vals := range q.Filters {
+			if !q.Has(key) || !isIdent(key) {
+				t.Fatalf("invalid filter name %q from %q", key, input)
+			}
+			for _, val := range vals {
+				if val == "" || strings.IndexFunc(val, DefaultCut) != -1 {
+					t.Fatalf("invalid value %q for filter %q from %q", val, key, input)
+				}
+			}
 			q.GetOne(key)
 		}
+		_ = q.String()
 	})
+}
+
+func BenchmarkParse(b *testing.B) {
+	benchmarks := []struct {
+		name  string
+		input string
+	}{
+		{name: "typical", input: `Hello World tags:example,world foo:"something quoted" author:lrstanley`},
+		// These must scale linearly, as the input is usually untrusted.
+		{name: "many words", input: strings.Repeat("a ", 1<<15)},
+		{name: "many quotes", input: "a:" + strings.Repeat(`""`, 1<<15)},
+		{name: "many values", input: "a:" + strings.Repeat(`b,"c",`, 1<<13)},
+		{name: "many values with long name", input: strings.Repeat("A", 1<<15) + ":" + strings.Repeat(",", 1<<15)},
+		{name: "many filters", input: strings.Repeat("a:b ", 1<<14)},
+	}
+
+	for _, bb := range benchmarks {
+		b.Run(bb.name, func(b *testing.B) {
+			b.SetBytes(int64(len(bb.input)))
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				Parse(bb.input)
+			}
+		})
+	}
 }

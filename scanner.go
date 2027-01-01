@@ -98,8 +98,7 @@ func (s *scanner) drain() {
 	}
 }
 
-// read reads the next rune from the buffered reader.
-// Returns eof if an error occurs (or io.EOF is returned).
+// next returns the next rune from the input, or eof if there is none left.
 func (s *scanner) next() rune {
 	if s.pos >= len(s.input) {
 		s.width = 0

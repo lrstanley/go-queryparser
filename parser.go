@@ -30,7 +30,7 @@ type Parser struct {
 	buf []tokenRef
 }
 
-// New returns a new instance of Parser. Make sure Parser.Parser() is called
+// New returns a new instance of Parser. Make sure Parser.Parse() is called
 // or this will leak goroutines.
 func New(query string, opt Options) *Parser {
 	return &Parser{s: newScanner(query), opt: &opt}
@@ -80,89 +80,84 @@ func (p *Parser) Parse() *Query {
 	defer p.s.drain()
 
 	qp := &Query{Filters: make(map[string][]string)}
+	var raw strings.Builder
 
 	for {
 		tr := p.scan()
 
 		switch tr.tok {
 		case tokenIDENT:
-			p.scanField(tr, qp)
+			p.scanField(tr, qp, &raw)
 		case tokenEOF:
+			qp.Raw = raw.String()
 			if p.opt.CutFn != nil {
 				qp.Raw = cutsetFunc(qp.Raw, p.opt.CutFn)
 				qp.Raw = stripDuplicateWS(qp.Raw)
 			}
 			return qp
-		default:
-			qp.Raw += tr.lit
+		case tokenDELIM, tokenFIELD, tokenWS:
+			raw.WriteString(tr.lit)
 		}
 	}
 }
 
-func (p *Parser) scanField(ident tokenRef, qp *Query) {
-	if !isIdent(ident.lit) {
-		qp.Raw += ident.lit
-		return
+// isAllowed returns true if name is an allowed filter name. Names are compared
+// the same way as Query looks them up, so an allowed filter can always be found
+// under the name that was allowed.
+func (p *Parser) isAllowed(name string) bool {
+	if len(p.opt.Allowed) == 0 {
+		return true
 	}
 
-	// Return early if it's not allowed.
-	if p.opt.Allowed != nil && len(p.opt.Allowed) > 0 {
-		var in bool
-		for i := 0; i < len(p.opt.Allowed); i++ {
-			if strings.EqualFold(p.opt.Allowed[i], ident.lit) {
-				in = true
-				break
-			}
+	name = strings.ToLower(name)
+	for _, allowed := range p.opt.Allowed {
+		if strings.ToLower(allowed) == name { //nolint:gocritic // EqualFold matches names that Query can't look up.
+			return true
 		}
-		if !in {
-			qp.Raw += ident.lit
-			return
-		}
+	}
+	return false
+}
+
+// scanField scans a filter starting at ident, and adds it to qp. If it isn't a
+// (permitted) filter, ident is written to raw instead.
+func (p *Parser) scanField(ident tokenRef, qp *Query, raw *strings.Builder) {
+	if !isIdent(ident.lit) || !p.isAllowed(ident.lit) {
+		raw.WriteString(ident.lit)
+		return
 	}
 
 	delim := p.scan()
 	if delim.tok != tokenDELIM {
-		qp.Raw += ident.lit
+		raw.WriteString(ident.lit)
 		p.unscan(delim)
 		return
 	}
 
 	// Chomp all trailing fields.
-	var fields []tokenRef
-	var count int
-	for {
-		field := p.scan()
-		count++
-
-		if field.tok == tokenFIELD || field.tok == tokenIDENT {
-			fields = append(fields, field)
-			continue
-		}
-
-		if count == 1 {
-			qp.Raw += ident.lit
-			p.unscan(delim)
-			p.unscan(field)
-			return
-		}
-		p.unscan(field)
-		break
+	var value strings.Builder
+	field := p.scan()
+	for field.tok == tokenFIELD || field.tok == tokenIDENT {
+		value.WriteString(field.lit)
+		field = p.scan()
 	}
+
+	if value.Len() == 0 {
+		raw.WriteString(ident.lit)
+		p.unscan(delim)
+		p.unscan(field)
+		return
+	}
+	p.unscan(field)
 
 	// Chomp trailing whitespaces if there are any.
 	_ = p.accept(tokenWS)
 
-	var fieldText string
-	for i := 0; i < len(fields); i++ {
-		fieldText += fields[i].lit
-	}
-
 	if p.opt.CutFn != nil {
-		qp.Add(ident.lit, cutsetFunc(fieldText, p.opt.CutFn))
+		qp.Add(ident.lit, cutsetFunc(value.String(), p.opt.CutFn))
 		return
 	}
 
-	qp.Add(ident.lit, fieldText)
+	qp.Add(ident.lit, value.String())
 }
 
 // cutsetFunc removes all runes from input which cutFn returns true for. See
