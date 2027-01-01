@@ -6,6 +6,7 @@ package queryparser
 
 import (
 	"fmt"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -55,6 +56,7 @@ type scanner struct {
 	start   int           // Start position of the acive item.
 	width   int           // Width of last rune read from input.
 	lastPos int           // Position of most recent item returned by nextItem.
+	inValue bool          // Set from a delimiter until the next whitespace.
 }
 
 // newScanner returns a new instance of Scanner. This starts a goroutine. Make sure
@@ -132,6 +134,7 @@ func scanMain(s *scanner) stateFn {
 	case isWhitespace(r):
 		return scanWhitespace
 	case r == ':':
+		s.inValue = true
 		s.emit(tokenDELIM)
 		return scanMain
 	case r == '"':
@@ -149,6 +152,7 @@ func scanWhitespace(s *scanner) stateFn {
 	for isWhitespace(s.peek()) {
 		s.next()
 	}
+	s.inValue = false
 	s.emit(tokenWS)
 	return scanMain
 }
@@ -156,7 +160,13 @@ func scanWhitespace(s *scanner) stateFn {
 // scanWord scans a run of word characters. One word character has already been
 // seen.
 func scanWord(s *scanner) stateFn {
-	for isWord(s.peek()) {
+	for r := s.peek(); isWord(r); r = s.peek() {
+		// Items in a list of filter values can be quoted, e.g. foo:a,"b c".
+		// Unmatched quotes are ignored, so they don't swallow the rest of the query.
+		if s.inValue && s.input[s.pos-1] == ',' && (r == '"' || r == '\'') &&
+			strings.ContainsRune(s.input[s.pos+1:], r) {
+			break
+		}
 		s.next()
 	}
 	s.emit(tokenIDENT)

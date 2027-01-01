@@ -133,31 +133,40 @@ func (p *Parser) scanField(ident tokenRef, qp *Query, raw *strings.Builder) {
 		return
 	}
 
-	// Chomp all trailing fields.
-	var value strings.Builder
 	field := p.scan()
-	for field.tok == tokenFIELD || field.tok == tokenIDENT {
-		value.WriteString(field.lit)
-		field = p.scan()
-	}
-
-	if value.Len() == 0 {
+	if field.tok != tokenFIELD && field.tok != tokenIDENT {
 		raw.WriteString(ident.lit)
 		p.unscan(delim)
 		p.unscan(field)
 		return
 	}
+
+	// Chomp all trailing fields. Each item of a comma separated list is handled
+	// on its own, as every item can be quoted.
+	var vals []string
+	var value strings.Builder
+	for ; field.tok == tokenFIELD || field.tok == tokenIDENT; field = p.scan() {
+		lit := field.lit
+		if p.opt.CutFn != nil {
+			lit = cutsetFunc(lit, p.opt.CutFn)
+		}
+
+		if field.tok == tokenIDENT {
+			items := strings.Split(lit, ",")
+			for _, item := range items[:len(items)-1] {
+				value.WriteString(item)
+				vals = append(vals, splitValue(value.String())...)
+				value.Reset()
+			}
+			lit = items[len(items)-1]
+		}
+		value.WriteString(lit)
+	}
+	qp.add(ident.lit, append(vals, splitValue(value.String())...))
 	p.unscan(field)
 
 	// Chomp trailing whitespaces if there are any.
 	_ = p.accept(tokenWS)
-
-	if p.opt.CutFn != nil {
-		qp.Add(ident.lit, cutsetFunc(value.String(), p.opt.CutFn))
-		return
-	}
-
-	qp.Add(ident.lit, value.String())
 }
 
 // cutsetFunc removes all runes from input which cutFn returns true for. See
@@ -177,7 +186,11 @@ func cutsetFunc(input string, cutFn func(rune) bool) string {
 
 // DefaultCut is the default cut function, which allowed stripping out potentially
 // unwanted characters from filter fields and raw text. Only allows
-// " _,-.:A-Za-z0-9" (or unicode equivalents, including combining marks).
+// " _,-.:A-Za-z0-9" (or unicode equivalents, including combining marks). Format
+// characters, like zero-width joiners and text direction overrides, are stripped.
+//
+// As quotes are stripped as well, they don't prevent a filter value from being
+// split by commas: foo:"a,b" is the same as foo:a,b.
 func DefaultCut(r rune) (strip bool) {
 	return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != ' ' && r != '\t' &&
 		r != '_' && r != ',' && r != '-' && r != '.' && r != ':' && !isMark(r)

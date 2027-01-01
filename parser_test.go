@@ -296,6 +296,14 @@ func TestParserUnicode(t *testing.T) {
 	}
 }
 
+// TestCutFnComma makes sure that values aren't split if CutFn excludes commas.
+func TestCutFnComma(t *testing.T) {
+	got := New(`foo:a,b,"c d"`, Options{CutFn: func(r rune) bool { return !unicode.IsLetter(r) }}).Parse()
+	if want := []string{"abcd"}; !reflect.DeepEqual(got.Filters["foo"], want) {
+		t.Fatalf("expected %q, but got %q", want, got.Filters["foo"])
+	}
+}
+
 // TestCutFnWhitespace makes sure that a CutFn which excludes regular spaces
 // doesn't get them added back in place of other whitespace.
 func TestCutFnWhitespace(t *testing.T) {
@@ -343,6 +351,63 @@ func TestAllowed(t *testing.T) {
 			got := New(tt.input, Options{Allowed: []string{"Status"}, CutFn: DefaultCut}).Parse()
 			if !reflect.DeepEqual(tt.want, got) {
 				t.Fatalf("expected query %#v, but got %#v", tt.want, got)
+			}
+		})
+	}
+}
+
+func TestValueLists(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		want    *Query // With DefaultCut.
+		wantRaw *Query // Without a CutFn.
+	}{
+		{
+			name:    "quoted items",
+			input:   `foo:"a b","c d",'e f' tail`,
+			want:    &Query{Raw: "tail", Filters: map[string][]string{"foo": {"a b", "c d", "e f"}}},
+			wantRaw: &Query{Raw: "tail", Filters: map[string][]string{"foo": {"a b", "c d", "e f"}}},
+		},
+		{
+			name:    "mixed items",
+			input:   `foo:a,"b c",d bar:"e f",g`,
+			want:    &Query{Filters: map[string][]string{"foo": {"a", "b c", "d"}, "bar": {"e f", "g"}}},
+			wantRaw: &Query{Filters: map[string][]string{"foo": {"a", "b c", "d"}, "bar": {"e f", "g"}}},
+		},
+		{
+			name:    "comma within quotes",
+			input:   `foo:"a,b",c`,
+			want:    &Query{Filters: map[string][]string{"foo": {"a", "b", "c"}}},
+			wantRaw: &Query{Filters: map[string][]string{"foo": {"a,b", "c"}}},
+		},
+		{
+			name:    "empty items",
+			input:   `foo:,a,,b, bar:,`,
+			want:    &Query{Filters: map[string][]string{"foo": {"a", "b"}, "bar": {}}},
+			wantRaw: &Query{Filters: map[string][]string{"foo": {"a", "b"}, "bar": {}}},
+		},
+		{
+			name:    "stray quote after comma",
+			input:   `foo:a,'b c bar:d`,
+			want:    &Query{Raw: "c ", Filters: map[string][]string{"foo": {"a", "b"}, "bar": {"d"}}},
+			wantRaw: &Query{Raw: "c ", Filters: map[string][]string{"foo": {"a", "b"}, "bar": {"d"}}},
+		},
+		{
+			name:    "quotes after comma in raw text",
+			input:   `it,'s foo:a`,
+			want:    &Query{Raw: "it,s ", Filters: map[string][]string{"foo": {"a"}}},
+			wantRaw: &Query{Raw: "it,'s ", Filters: map[string][]string{"foo": {"a"}}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Parse(tt.input); !reflect.DeepEqual(tt.want, got) {
+				t.Errorf("DefaultCut: expected query %#v, but got %#v", tt.want, got)
+			}
+			if got := New(tt.input, Options{}).Parse(); !reflect.DeepEqual(tt.wantRaw, got) {
+				t.Errorf("no CutFn: expected query %#v, but got %#v", tt.wantRaw, got)
 			}
 		})
 	}
