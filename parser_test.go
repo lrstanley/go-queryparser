@@ -325,6 +325,29 @@ func TestGetOne(t *testing.T) {
 	}
 }
 
+func TestAddZeroQuery(t *testing.T) {
+	var q Query
+	q.Add("Foo", "a,b")
+	q.Add("foo", `"c,d"`)
+
+	if got, _ := q.Get("foo"); !reflect.DeepEqual(got, []string{"a", "b", "c,d"}) {
+		t.Fatalf("unexpected values: %q", got)
+	}
+}
+
+func TestString(t *testing.T) {
+	q := Parse("b:z,y hello a:1 world")
+
+	if got, want := q.String(), `a:"1" b:"y" b:"z" hello world`; got != want {
+		t.Fatalf("expected %q, but got %q", want, got)
+	}
+
+	// The original order must be kept.
+	if got := q.GetOne("b"); got != "y" {
+		t.Fatalf("expected String to not modify the query, but last value is now %q", got)
+	}
+}
+
 // FuzzParser makes sure that no part of the input is silently dropped by the
 // scanner.
 func FuzzParser(f *testing.F) {

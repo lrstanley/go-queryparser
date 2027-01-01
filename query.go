@@ -4,7 +4,8 @@
 
 // Package queryparser parses a common "q" http GET variable to look for text
 // filters, which can be used for advanced searching. For example:
-//    Hello World tags:example,world foo:"something quoted" author:lrstanley
+//
+//	Hello World tags:example,world foo:"something quoted" author:lrstanley
 //
 // go-queryparser also strips out not very safe/useful characters by default.
 // See the DefaultCut function for details (and New() for how you can do this
@@ -19,32 +20,45 @@ import (
 // Query represents filtered input.
 type Query struct {
 	// Raw is the raw (trailing) text of items that weren't filters.
-	Raw     string
+	Raw string
 	// Contains the parsed filters
 	Filters map[string][]string
 }
 
-// add a filter manually
+// Add adds a filter manually. Unless val is quoted, it's split by commas into
+// multiple values.
 func (q *Query) Add(key, val string) {
-	val = stripDuplicateWS(val)
-	var vals []string
+	q.add(key, splitValue(val))
+}
 
-	if strings.HasPrefix(val, `"`) {
-		vals = []string{strings.Trim(val, `"`)}
-	} else if strings.HasPrefix(val, `'`) {
-		vals = []string{strings.Trim(val, `'`)}
-	} else {
-		vals = strings.FieldsFunc(val, func(r rune) bool {
-			return r == ','
-		})
-	}
-
+// add adds already split values to a filter. The filter is added even if there
+// are no values.
+func (q *Query) add(key string, vals []string) {
 	key = strings.ToLower(key)
+	if q.Filters == nil {
+		q.Filters = make(map[string][]string)
+	}
 	if _, ok := q.Filters[key]; !ok {
-		q.Filters[key] = make([]string, 0, 1)
+		q.Filters[key] = make([]string, 0, len(vals))
 	}
 
 	q.Filters[key] = append(q.Filters[key], vals...)
+}
+
+// splitValue returns the text within the quotes if val is quoted, otherwise all
+// non-empty items separated by commas.
+func splitValue(val string) []string {
+	val = stripDuplicateWS(val)
+
+	if strings.HasPrefix(val, `"`) {
+		return []string{strings.Trim(val, `"`)}
+	}
+	if strings.HasPrefix(val, `'`) {
+		return []string{strings.Trim(val, `'`)}
+	}
+	return strings.FieldsFunc(val, func(r rune) bool {
+		return r == ','
+	})
 }
 
 // Has returns true if there is a filter matching the given name.
@@ -78,25 +92,24 @@ func (q *Query) GetOne(key string) string {
 // String will return a string representation of the query, however all filters
 // will be sorted alphabetically, and the raw text will be placed at the end
 // of the string.
-func (q *Query) String() (out string) {
+func (q *Query) String() string {
 	skeys := make([]string, 0, len(q.Filters))
 	for key := range q.Filters {
 		skeys = append(skeys, key)
 	}
 	sort.Strings(skeys)
 
+	var out strings.Builder
 	for _, key := range skeys {
-		vals := q.Filters[key]
+		// Sort a copy, as GetOne depends on the original order.
+		vals := append([]string(nil), q.Filters[key]...)
 		sort.Strings(vals)
 
 		for _, val := range vals {
-			out += key + `:"` + val + `" `
+			out.WriteString(key + `:"` + val + `" `)
 		}
 	}
+	out.WriteString(q.Raw)
 
-	if q.Raw != "" {
-		out += q.Raw
-	}
-
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(out.String())
 }
